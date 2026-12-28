@@ -28,11 +28,11 @@ jobs:
         env:
           REQUEST_ID: ${{ inputs.request_id }}
         run: '[[ "$REQUEST_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "bad request_id"; exit 1; }'
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           path: .qq/worker
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:
           python-version: "3.14"
       - run: python -m pip install --quiet ./.qq/worker
@@ -43,7 +43,7 @@ jobs:
       - name: read source
         id: source
         run: qqrbe worker-source --request "$RUNNER_TEMP/request.json" --out "$RUNNER_TEMP/result" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: ${{ steps.source.outputs.repository }}
           ref: ${{ steps.source.outputs.commit }}
@@ -51,7 +51,7 @@ jobs:
           persist-credentials: false
       - name: run action
         run: qqrbe worker --request "$RUNNER_TEMP/request.json" --repo .qq/src --out "$RUNNER_TEMP/result"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: always() && steps.check.outcome == 'success'
         with:
           name: qq-result-${{ inputs.request_id }}
