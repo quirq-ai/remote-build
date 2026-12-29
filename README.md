@@ -51,6 +51,29 @@ workers (v2).
 - CI shows both: a second run of the selftest must be a cache hit, and a run on `github` with no
   token must fall back and be counted (`qqrbe stats`).
 
+- **Shared through the GitHub Actions cache** (item 35, free): `cache/restore` and `cache/save` in
+  this repo put the cache directory in GitHub's own cache (10 GB per repository, nothing to run or
+  pay for), keyed by job name, runner OS and arch, and commit, falling back to the newest earlier
+  key. GitHub decides who reads what: a run reads caches from its own ref and the default branch,
+  so a pull request never reads another PR's cache and main never reads a PR's.
+  `pull_request_target` is refused. Every hit is still checked by qqrbe (same action digest,
+  every blob re-hashed). Before saving, `qqrbe prune` drops entries stored more than 14 days ago
+  and blobs no entry names. The restore deletes `stats.json`, so `qqrbe stats` counts one job.
+  CI's `shared-cache-save` and `shared-cache-reuse` jobs show it: the second job, on a fresh
+  runner and the same commit, must restore that commit's cache and hit at least 90%
+  (`qqrbe stats --min-hit-rate 90`). A runner image update between the two jobs is a miss,
+  since the image is part of the action digest. A shared bazel-remote cache (V1-RBE-01) stays
+  parked: it needs a server.
+
+  ```yaml
+  - id: cache
+    uses: quirq-ai/remote-build/cache/restore@<commit>
+  - run: qqrbe exec ...           # or anything that uses .qq/cache
+  - uses: quirq-ai/remote-build/cache/save@<commit>
+    with:
+      exact: ${{ steps.cache.outputs.exact }}
+  ```
+
 ```sh
 qqrbe backends                                   # local, github, ...
 qqrbe selftest --backend local                   # a small deterministic action
@@ -58,6 +81,8 @@ qqrbe exec --request req.json --backend github   # run a qq-exec-request/1
 qqrbe compare local.json github.json             # same action, same output digests?
 qqrbe selftest --backend github --fallback local # fall back if GitHub cannot run it, counted
 qqrbe stats                                      # cache hits/misses, fallbacks by reason
+qqrbe stats --min-hit-rate 90                    # exit 1 below 90% hits among cacheable runs
+qqrbe prune --keep-days 14                       # drop older entries and unused blobs
 ```
 
 Actions are planned by the adapters in [quirq-ai/recipes](https://github.com/quirq-ai/recipes).
@@ -70,6 +95,7 @@ Plan and every v0 item: [quirq-ai/infra-config](https://github.com/quirq-ai/infr
 |---|---|---|---|
 | V0-RBE-01 | Executor interface (`local`, `github`) | #2, #3 | merged |
 | V0-RBE-02 | Local action cache and fallback counters | #4 | merged |
+| item 35 | Action cache shared through the GitHub Actions cache | this PR | open |
 
 Nothing outside this repo calls it yet: `qq build`, `qq test` and `qqrecipes execute` run actions
 on the machine they run on, and CI runs them on its own runners.

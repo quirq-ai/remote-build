@@ -1,0 +1,51 @@
+# Restores qqrbe's action cache from the GitHub Actions cache (free, 10 GB per repository, entries
+# unused for 7 days are dropped by GitHub). Pair it with cache/save at the end of the job.
+#
+# Where a cache can come from is GitHub's rule, not ours: a run reads caches saved on its own ref
+# and on the default branch, so a pull request (from a fork too) never reads another PR's cache,
+# and main never reads a PR's. pull_request_target is refused: there a cache saved on the default
+# branch could hold a result the PR's code produced. Each hit is still checked by qqrbe: same
+# action digest, and every blob re-hashed before it is used.
+name: qqrbe action cache (restore)
+description: Restore qqrbe's action cache directory from the GitHub Actions cache.
+inputs:
+  dir:
+    description: The action cache directory (qqrbe --cache).
+    default: .qq/cache
+  name:
+    description: Which job's cache, so two jobs of one run never share a key. Pass the same value to cache/save.
+    default: ${{ github.job }}
+  fail-on-miss:
+    description: Fail unless this exact commit's cache was saved before (used by remote-build's own check).
+    default: "false"
+outputs:
+  exact:
+    description: "'true' when this commit's own cache was found; cache/save then has nothing new to add."
+    value: ${{ steps.restore.outputs.cache-hit == 'true' }}
+runs:
+  using: composite
+  steps:
+    - name: refuse privileged events
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+      run: |
+        if [ "$EVENT" = pull_request_target ]; then
+          echo "::error::qqrbe cache: not on pull_request_target, where a PR's results could reach the default branch's cache"
+          exit 1
+        fi
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ inputs.dir }}
+        key: qqrbe-ac-1-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: qqrbe-ac-1-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-
+        fail-on-cache-miss: ${{ inputs.fail-on-miss }}
+    - name: count this job's hits only
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+        MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+      run: |
+        rm -f -- "$DIR/stats.json"
+        echo "qqrbe cache: restored ${MATCHED:-nothing (first run)}"

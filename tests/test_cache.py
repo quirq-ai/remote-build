@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import time
 
 import pytest
 from qqrecipes import runner
@@ -225,3 +226,56 @@ def test_fallback_on_a_result_without_its_files(repo, tmp_path):
                                   executor.load("local"), stats, warn=lambda m: None)
     assert ex.execute(selftest.request(repo), env(repo, tmp_path)).ok
     assert stats.data["fallbacks"] == {"github->local": {"remote-execution-failed": 1}}
+
+
+def test_prune_drops_old_entries_and_unused_blobs_and_keeps_the_rest(repo, tmp_path):
+    cache, ex, req, first = _cached(repo, tmp_path)
+    blobs = sorted(p.name for p in (cache.root / "cas").iterdir())
+    (cache.root / "cas" / "stray.tmp1").write_text("left by an interrupted write")
+    assert cache.prune(keep_days=14) == {"entries": 0, "blobs": 1}
+    assert sorted(p.name for p in (cache.root / "cas").iterdir()) == blobs
+    (repo / selftest.OUTPUT).unlink()
+    assert ex.execute(req, env(repo, tmp_path)).details["cache"] == "hit"
+    assert cache.prune(keep_days=14, now=time.time() + 15 * 86400) == {"entries": 1, "blobs": len(blobs)}
+    assert not list((cache.root / "ac").iterdir()) and not list((cache.root / "cas").iterdir())
+    assert ex.execute(req, env(repo, tmp_path)).details["cache"] == "miss"
+
+
+def test_prune_drops_an_unreadable_entry(repo, tmp_path):
+    cache, *_ = _cached(repo, tmp_path)
+    entry = next((cache.root / "ac").iterdir())
+    entry.write_text("{not json")
+    assert cache.prune(keep_days=14)["entries"] == 1 and not entry.exists()
+    assert not list((cache.root / "cas").iterdir())
+
+
+def test_prune_of_a_missing_cache_does_nothing(tmp_path):
+    assert qqcache.ActionCache(tmp_path / "none").prune(keep_days=1) == {"entries": 0, "blobs": 0}
+
+
+def test_cli_min_hit_rate(repo, tmp_path, capsys):
+    base = ["--repo", str(repo), "--out", str(tmp_path / "out"), "--cache", str(tmp_path / "c")]
+    stats = ["stats", "--cache", str(tmp_path / "c")]
+    assert cli.main([*stats, "--min-hit-rate", "90"]) == 1
+    assert "no cacheable action ran" in capsys.readouterr().err
+    assert cli.main(["selftest", *base]) == 0
+    assert cli.main([*stats, "--min-hit-rate", "90"]) == 1
+    assert "hit rate 0.0% is below 90%" in capsys.readouterr().err
+    (tmp_path / "c" / "stats.json").unlink()  # what cache/restore does: counts are per job
+    assert cli.main(["selftest", *base]) == 0
+    assert cli.main([*stats, "--min-hit-rate", "90", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out[captured.out.rindex('{\n  "cache"'):])["cache"]["hit"] == 1
+    assert "hit rate: 100.0%" in captured.err
+    with pytest.raises(SystemExit):
+        cli.main([*stats, "--min-hit-rate", "101"])
+
+
+def test_cli_prune(repo, tmp_path, capsys):
+    base = ["--repo", str(repo), "--out", str(tmp_path / "out"), "--cache", str(tmp_path / "c")]
+    assert cli.main(["selftest", *base]) == 0
+    capsys.readouterr()
+    assert cli.main(["prune", "--cache", str(tmp_path / "c"), "--keep-days", "0"]) == 0
+    assert capsys.readouterr().out.startswith("pruned: 1 entries,")
+    with pytest.raises(SystemExit):
+        cli.main(["prune", "--cache", str(tmp_path / "c"), "--keep-days", "-1"])

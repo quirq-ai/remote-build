@@ -4,6 +4,8 @@
     qqrbe exec --request FILE --backend NAME [--option KEY=VALUE ...] [--fallback local]
     qqrbe selftest --backend NAME [--option KEY=VALUE ...] [--fallback local] [--json]
     qqrbe stats                                          cache hits and misses, fallbacks by reason
+    qqrbe stats --min-hit-rate 90                        fail unless at least 90% of cacheable runs hit
+    qqrbe prune --keep-days 14                           drop older cache entries and unused blobs
 
 exec and selftest use the action cache in <repo>/.qq/cache unless --no-cache is given.
     qqrbe compare A.json B.json                          same action, same output digests?
@@ -124,17 +126,47 @@ def cmd_worker_source(args) -> int:
 
 def cmd_stats(args) -> int:
     stats = qqcache.Stats(cache_dir(args) / "stats.json")
+    c = stats.data["cache"]
     if args.json:
         print(json.dumps(stats.data, indent=2, sort_keys=True))
-        return 0
-    c = stats.data["cache"]
-    print(f"cache: {c.get('hit', 0)} hit, {c.get('miss', 0)} miss, {c.get('uncacheable', 0)} uncacheable")
-    for key, reasons in sorted(stats.data["fallbacks"].items()):
-        for reason, n in sorted(reasons.items()):
-            print(f"fallback {key} ({reason}): {n}")
-    if not stats.data["fallbacks"]:
-        print("fallbacks: none")
+    else:
+        print(f"cache: {c.get('hit', 0)} hit, {c.get('miss', 0)} miss, {c.get('uncacheable', 0)} uncacheable")
+        for key, reasons in sorted(stats.data["fallbacks"].items()):
+            for reason, n in sorted(reasons.items()):
+                print(f"fallback {key} ({reason}): {n}")
+        if not stats.data["fallbacks"]:
+            print("fallbacks: none")
+    if args.min_hit_rate is not None:
+        hit, miss = c.get("hit", 0), c.get("miss", 0)
+        if hit + miss == 0:
+            print("qqrbe: no cacheable action ran, so there is no hit rate to check", file=sys.stderr)
+            return 1
+        rate = 100 * hit / (hit + miss)
+        print(f"hit rate: {rate:.1f}% (at least {args.min_hit_rate:g}% required)", file=sys.stderr)
+        if rate < args.min_hit_rate:
+            print(f"qqrbe: hit rate {rate:.1f}% is below {args.min_hit_rate:g}%", file=sys.stderr)
+            return 1
     return 0
+
+
+def cmd_prune(args) -> int:
+    removed = qqcache.ActionCache(cache_dir(args)).prune(args.keep_days)
+    print(f"pruned: {removed['entries']} entries, {removed['blobs']} blobs")
+    return 0
+
+
+def _percent(value: str) -> float:
+    n = float(value)
+    if not 0 <= n <= 100:
+        raise argparse.ArgumentTypeError("a percentage from 0 to 100")
+    return n
+
+
+def _days(value: str) -> float:
+    n = float(value)
+    if not n >= 0:
+        raise argparse.ArgumentTypeError("a number of days, 0 or more")
+    return n
 
 
 def cmd_backends(args) -> int:
@@ -165,7 +197,14 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--repo", default=".")
     s.add_argument("--cache", metavar="DIR")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--min-hit-rate", type=_percent, metavar="PCT",
+                   help="exit 1 unless at least PCT%% of cacheable runs were hits")
     s.set_defaults(fn=cmd_stats)
+    s = sub.add_parser("prune")
+    s.add_argument("--repo", default=".")
+    s.add_argument("--cache", metavar="DIR")
+    s.add_argument("--keep-days", type=_days, default=14.0, metavar="DAYS")
+    s.set_defaults(fn=cmd_prune)
     s = sub.add_parser("compare")
     s.add_argument("a")
     s.add_argument("b", help="the later run, whose outputs are the ones now in --repo")
