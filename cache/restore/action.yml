@@ -1,11 +1,14 @@
 # Restores qqrbe's action cache from the GitHub Actions cache (free, 10 GB per repository, entries
 # unused for 7 days are dropped by GitHub). Pair it with cache/save at the end of the job.
 #
-# Where a cache can come from is GitHub's rule, not ours: a run reads caches saved on its own ref
-# and on the default branch, so a pull request (from a fork too) never reads another PR's cache,
-# and main never reads a PR's. pull_request_target is refused: there a cache saved on the default
-# branch could hold a result the PR's code produced. Each hit is still checked by qqrbe: same
-# action digest, and every blob re-hashed before it is used.
+# Who can write what a run restores (GitHub's scoping, see the remote-build README): a run reads
+# caches saved on its own ref and on the default branch. A pull request from a fork can only write
+# its own PR's scope. Anyone with write access to the repository can write the default branch's
+# scope: they can dispatch a workflow there, and any job on the default branch can save. So trust a
+# restored entry as far as you trust the repository's writers, never further. Every PR, forks
+# included, can read the default branch's entries, logs included. pull_request_target is refused.
+# Never restore this cache in a release, signing or deploy job. Each hit is still checked by qqrbe:
+# same action digest, and every blob re-hashed before it is used.
 name: qqrbe action cache (restore)
 description: Restore qqrbe's action cache directory from the GitHub Actions cache.
 inputs:

@@ -73,6 +73,8 @@ jobs:
     # this commit's key.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      image: ${{ steps.image.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -86,6 +88,8 @@ jobs:
         with:
           dir: ${{ runner.temp }}/qqrbe-cache
           name: shared-cache
+      - id: image
+        run: echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
       - run: qqrbe selftest --cache "$RUNNER_TEMP/qqrbe-cache"
       - run: qqrbe stats --cache "$RUNNER_TEMP/qqrbe-cache"
       - uses: ./cache/save
@@ -122,4 +126,15 @@ jobs:
             exit 1
           fi
       - run: qqrbe selftest --cache "$RUNNER_TEMP/qqrbe-cache"
-      - run: qqrbe stats --cache "$RUNNER_TEMP/qqrbe-cache" --min-hit-rate 90
+      - name: at least 90% hits, unless the runner image changed between the two jobs
+        # The runner image is part of the action digest, so an image rolled out between the two
+        # jobs is an honest miss, not a broken cache: say so and skip the bar.
+        env:
+          SAVED_ON: ${{ needs.shared-cache-save.outputs.image }}
+        run: |
+          if [ "$SAVED_ON" != "$ImageOS-$ImageVersion" ]; then
+            echo "::notice::runner image changed ($SAVED_ON, now $ImageOS-$ImageVersion): every action misses, hit rate not checked"
+            qqrbe stats --cache "$RUNNER_TEMP/qqrbe-cache"
+          else
+            qqrbe stats --cache "$RUNNER_TEMP/qqrbe-cache" --min-hit-rate 90
+          fi

@@ -55,14 +55,25 @@ workers (v2).
   this repo put the cache directory in GitHub's own cache (10 GB per repository, nothing to run or
   pay for), keyed by job name, runner OS and arch, and commit, falling back to the newest earlier
   key. GitHub decides who reads what: a run reads caches from its own ref and the default branch,
-  so a pull request never reads another PR's cache and main never reads a PR's.
-  `pull_request_target` is refused. Every hit is still checked by qqrbe (same action digest,
-  every blob re-hashed). Before saving, `qqrbe prune` drops entries stored more than 14 days ago
+  so a pull request never reads another PR's cache.
+  - **Who can write main's cache:** anyone with write access to this repository. `execute.yml`
+    runs any command it is sent and can be dispatched on main, and `cross-backend` gives a
+    same-repository PR an `actions: write` token, so a writer can save into main's scope without
+    a review. A fork PR cannot. Trust a restored entry as far as you trust the repo's writers.
+  - **Who can read it:** every pull request, forks included, can restore main's entries, and the
+    cached logs are not masked. Never let an action that prints a secret be cached.
+  - **Rules for users:** never restore this cache in a release, signing or deploy job, and never
+    save from a workflow on the default branch that runs commands nobody reviewed. `cache/save`
+    saves only from `push`, `pull_request`, `merge_group` and `schedule`, and both actions refuse
+    `pull_request_target`.
+  - Every hit is still checked by qqrbe (same action digest, every blob re-hashed), and a file
+    output keeps its executable bit. Only results run on the `local` backend are stored: a
+    remote worker does not yet refuse toolchain pins that are not its own. Before saving, `qqrbe prune` drops entries stored more than 14 days ago
   and blobs no entry names. The restore deletes `stats.json`, so `qqrbe stats` counts one job.
   CI's `shared-cache-save` and `shared-cache-reuse` jobs show it: the second job, on a fresh
   runner and the same commit, must restore that commit's cache and hit at least 90%
   (`qqrbe stats --min-hit-rate 90`). A runner image update between the two jobs is a miss,
-  since the image is part of the action digest. A shared bazel-remote cache (V1-RBE-01) stays
+  since the image is part of the action digest, so the job then says so and skips the bar. A shared bazel-remote cache (V1-RBE-01) stays
   parked: it needs a server.
 
   ```yaml
@@ -95,7 +106,7 @@ Plan and every v0 item: [quirq-ai/infra-config](https://github.com/quirq-ai/infr
 |---|---|---|---|
 | V0-RBE-01 | Executor interface (`local`, `github`) | #2, #3 | merged |
 | V0-RBE-02 | Local action cache and fallback counters | #4 | merged |
-| item 35 | Action cache shared through the GitHub Actions cache | this PR | open |
+| item 35 | Action cache shared through the GitHub Actions cache | #14, this PR | merged; follow-ups open |
 
 Nothing outside this repo calls it yet: `qq build`, `qq test` and `qqrecipes execute` run actions
 on the machine they run on, and CI runs them on its own runners.

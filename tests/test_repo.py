@@ -30,3 +30,8 @@ def test_cache_actions_pin_by_commit_and_refuse_pull_request_target():
         assert 'if [ "$EVENT" = pull_request_target ]' in text
         # Both halves must build the same key, or a save is never restored.
         assert "key: qqrbe-ac-1-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}" in text
+
+
+def test_cache_save_refuses_dispatched_runs():
+    text = (ROOT / "cache" / "save" / "action.yml").read_text()
+    assert "push|pull_request|merge_group|schedule) ;;" in text
