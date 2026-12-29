@@ -12,6 +12,9 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11"
 # Actions are planned by recipes, used by pinned commit (V0-REC-01, quirq-ai/recipes#2).
 # TODO(expert): let rollers move this pin.
+# Before moving this pin past recipes#20: an action output may now name {out} (recipes runner resolves
+# it), and src/qqrbe/worker.py:_pack_outputs looks outputs up by the unresolved name and refuses paths
+# outside the repo. Resolve {out} the same way there, and decide whether {out} outputs are sent back.
 dependencies = ["qqrecipes @ git+https://github.com/quirq-ai/recipes@efc4ab52c7d262b5ddece293fcd66aa0d11bdfa4"]
 
 [project.optional-dependencies]
