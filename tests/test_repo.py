@@ -18,3 +18,15 @@ def test_codeowners_names_suraj_for_exactly_the_trust_paths():
     assert rules == {path: ["@sharmasuraj0123"] for path in owned}
     # A renamed path would leave its rule matching nothing.
     assert all((ROOT / path.strip("/")).exists() for path in owned)
+
+
+def test_cache_actions_pin_by_commit_and_refuse_pull_request_target():
+    import re
+
+    for name in ("restore", "save"):
+        text = (ROOT / "cache" / name / "action.yml").read_text()
+        uses = re.findall(r"uses:\s*(\S+)", text)
+        assert uses and all(re.fullmatch(r"actions/cache/" + name + r"@[0-9a-f]{40}", u) for u in uses)
+        assert 'if [ "$EVENT" = pull_request_target ]' in text
+        # Both halves must build the same key, or a save is never restored.
+        assert "key: qqrbe-ac-1-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}" in text

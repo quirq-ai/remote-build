@@ -1,0 +1,42 @@
+# Saves qqrbe's action cache to the GitHub Actions cache, after pruning it (see cache/restore).
+# Needs qqrbe on PATH. Run it only when the job succeeded: qqrbe itself stores only successful
+# runs, and a failed job's cache adds nothing worth keeping.
+name: qqrbe action cache (save)
+description: Prune qqrbe's action cache directory and save it to the GitHub Actions cache.
+inputs:
+  dir:
+    description: The action cache directory (qqrbe --cache).
+    default: .qq/cache
+  name:
+    description: The same value given to cache/restore.
+    default: ${{ github.job }}
+  exact:
+    description: cache/restore's `exact` output. A commit's cache key is saved once; a re-run keeps the first.
+    default: "false"
+  keep-days:
+    description: Drop entries stored more than this many days ago before saving.
+    default: "14"
+runs:
+  using: composite
+  steps:
+    - name: refuse privileged events
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+      run: |
+        if [ "$EVENT" = pull_request_target ]; then
+          echo "::error::qqrbe cache: not on pull_request_target, where a PR's results could reach the default branch's cache"
+          exit 1
+        fi
+    - name: prune
+      if: inputs.exact != 'true'
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+        KEEP_DAYS: ${{ inputs.keep-days }}
+      run: qqrbe prune --cache "$DIR" --keep-days "$KEEP_DAYS"
+    - if: inputs.exact != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ inputs.dir }}
+        key: qqrbe-ac-1-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}

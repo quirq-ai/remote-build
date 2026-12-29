@@ -67,3 +67,59 @@ jobs:
         run: |
           cat "$RUNNER_TEMP/local.json" "$RUNNER_TEMP/github.json"
           qqrbe compare --repo . "$RUNNER_TEMP/local.json" "$RUNNER_TEMP/github.json"
+  shared-cache-save:
+    # Item 35: the action cache shared between runs through the free GitHub Actions cache. This job
+    # restores what main (or this PR) saved before, runs the selftest and saves the cache under
+    # this commit's key.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install --quiet -e .
+      - id: cache
+        uses: ./cache/restore
+        with:
+          dir: ${{ runner.temp }}/qqrbe-cache
+          name: shared-cache
+      - run: qqrbe selftest --cache "$RUNNER_TEMP/qqrbe-cache"
+      - run: qqrbe stats --cache "$RUNNER_TEMP/qqrbe-cache"
+      - uses: ./cache/save
+        with:
+          dir: ${{ runner.temp }}/qqrbe-cache
+          name: shared-cache
+          exact: ${{ steps.cache.outputs.exact }}
+  shared-cache-reuse:
+    # A fresh runner on the same commit restores that cache and must hit for at least 90% of its
+    # cacheable actions (V1-RBE-01's bar, met here without a cache server).
+    needs: shared-cache-save
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install --quiet -e .
+      - id: cache
+        uses: ./cache/restore
+        with:
+          dir: ${{ runner.temp }}/qqrbe-cache
+          name: shared-cache
+          fail-on-miss: "true"
+      - name: the cache is this commit's own
+        env:
+          EXACT: ${{ steps.cache.outputs.exact }}
+        run: |
+          if [ "$EXACT" != true ]; then
+            echo "restored an older commit's cache, not this commit's own"
+            exit 1
+          fi
+      - run: qqrbe selftest --cache "$RUNNER_TEMP/qqrbe-cache"
+      - run: qqrbe stats --cache "$RUNNER_TEMP/qqrbe-cache" --min-hit-rate 90

@@ -16,7 +16,9 @@ A remote backend that cannot run an action can fall back to another one (`local`
 a typed event, counted by (from, to, reason) and kept in stats.json, and printed when it happens.
 Only BackendUnavailable and RemoteExecutionFailed fall back: a bad request, wrong inputs or wrong
 platform would fail the same way anywhere.
-TODO(expert): v1 shares this through bazel-remote; add eviction and a lock for parallel writers.
+CI shares the directory between runs through the GitHub Actions cache (`cache/restore` and
+`cache/save` in this repo); `prune` keeps it from growing without bound.
+TODO(expert): v1 shares this through bazel-remote; add a lock for parallel writers.
 TODO(expert): a remote result is keyed by the client's toolchain pins (such as the selftest's runner
 image); workers must refuse pins that are not theirs before results are shared.
 """
@@ -127,6 +129,35 @@ class ActionCache:
             except OSError:  # another writer stored the same content first
                 (shutil.rmtree if tmp.is_dir() else os.unlink)(tmp)
         return dg
+
+    def prune(self, keep_days: float, now: float | None = None) -> dict:
+        """Drop entries stored more than `keep_days` ago, then every blob no entry still names.
+
+        An entry that cannot be read is dropped too. Returns what was removed, by kind.
+        """
+        cutoff = (time.time() if now is None else now) - keep_days * 86400
+        removed = {"entries": 0, "blobs": 0}
+        keep: set[str] = set()
+        ac = self.root / "ac"
+        for path in sorted(ac.glob("*.json")) if ac.is_dir() else []:
+            try:
+                entry = json.loads(path.read_text())
+                stored_at = float(entry["stored_at"])
+                names = [*entry["result"]["output_digests"].values(), *entry.get("files", {}).values()]
+                hexes = {_hex(dg) for dg in names if dg is not None}
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                stored_at, hexes = None, set()
+            if stored_at is None or stored_at < cutoff:
+                path.unlink(missing_ok=True)
+                removed["entries"] += 1
+            else:
+                keep |= hexes
+        cas = self.root / "cas"
+        for blob in sorted(cas.iterdir()) if cas.is_dir() else []:
+            if blob.name not in keep:  # unreferenced, or a temp left by an interrupted write
+                (shutil.rmtree if blob.is_dir() and not blob.is_symlink() else os.unlink)(blob)
+                removed["blobs"] += 1
+        return removed
 
     def store(self, request: ExecRequest, result: ActionResult, env: runner.Env) -> None:
         cwd = (Path(env.repo) / request.action.workdir).resolve()
