@@ -20,7 +20,8 @@ CI shares the directory between runs through the GitHub Actions cache (`cache/re
 `cache/save` in this repo); `prune` keeps it from growing without bound.
 TODO(expert): v1 shares this through bazel-remote; add a lock for parallel writers.
 TODO(expert): a remote result is keyed by the client's toolchain pins (such as the selftest's runner
-image); workers must refuse pins that are not theirs before results are shared.
+image); workers must refuse pins that are not theirs before results are shared. Until then only
+results run on the `local` backend are stored; remote results are never cached.
 """
 from __future__ import annotations
 
@@ -110,7 +111,7 @@ class ActionCache:
     def lookup(self, action_digest: str) -> dict | None:
         try:
             return json.loads(self._ac(action_digest).read_text())
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):  # unreadable, not UTF-8, or not JSON: a miss
             return None
 
     def _put(self, src: Path) -> str | None:
@@ -164,12 +165,15 @@ class ActionCache:
         for path, dg in result.output_digests.items():
             if dg is None or self._put(cwd / path) != dg:
                 return  # an output is missing or changed since the run: do not cache it
+        # The digest is the content only, so whether a file output was executable is kept here.
+        executable = sorted(path for path in result.output_digests
+                            if (cwd / path).is_file() and (cwd / path).stat().st_mode & 0o111)
         files = {k: self._put(p) for k in ("log", "junit")
                  if (p := getattr(result, k)) is not None and Path(p).is_file()}
         stored = result.to_json()
         # A cached run reports how it ran then, not how later hits ran.
         stored["details"] = {k: v for k, v in stored["details"].items() if k not in ("cache", "fallback")}
-        entry = {"result": stored, "files": files, "stored_at": time.time()}
+        entry = {"result": stored, "files": files, "executable": executable, "stored_at": time.time()}
         path = self._ac(result.action_digest)
         path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write(path, json.dumps(entry, indent=2, sort_keys=True) + "\n")
@@ -198,6 +202,9 @@ class ActionCache:
                     (shutil.rmtree if blob.is_dir() else os.unlink)(blob)
                     return None
                 blobs[path] = blob
+            executable = entry.get("executable", [])
+            if not isinstance(executable, list) or not set(executable) <= set(action.outputs):
+                return None
             files = {}
             for key in ("log", "junit"):
                 if key in entry.get("files", {}):
@@ -214,6 +221,8 @@ class ActionCache:
                     shutil.rmtree(dst)
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 (shutil.copytree if blob.is_dir() else shutil.copyfile)(blob, dst)
+                if path in executable:
+                    dst.chmod(dst.stat().st_mode | 0o111)
             out, slug = Path(env.out).resolve(), runner.slug(action)
             placed = {}
             for key, sub, ext in (("log", "logs", "log"), ("junit", "junit", "xml")):
@@ -260,7 +269,10 @@ class CachingExecutor(Executor):
                 return hit
         result = self.inner.execute(request, env)
         self.cache.stats.count_cache("miss")
-        if result.ok:
+        # Only results run here are stored. A remote worker does not yet refuse toolchain pins that
+        # are not its own, so its results could be keyed by pins it did not run with (see the TODO
+        # at the top). A fallback to local ran here and is stored.
+        if result.ok and result.backend == "local":
             self.cache.store(request, result, env)
         return _note(result, cache="miss")
 

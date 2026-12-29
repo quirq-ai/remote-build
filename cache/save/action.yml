@@ -28,6 +28,12 @@ runs:
           echo "::error::qqrbe cache: not on pull_request_target, where a PR's results could reach the default branch's cache"
           exit 1
         fi
+        case "$EVENT" in
+          push|pull_request|merge_group|schedule) ;;
+          *) echo "::error::qqrbe cache: saves only from push, pull_request, merge_group or schedule, not $EVENT"
+             echo "::error::(a dispatched run can run commands nobody reviewed on the default branch)"
+             exit 1 ;;
+        esac
     - name: prune
       if: inputs.exact != 'true'
       shell: bash

@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import os
 import time
 
 import pytest
@@ -279,3 +280,62 @@ def test_cli_prune(repo, tmp_path, capsys):
     assert capsys.readouterr().out.startswith("pruned: 1 entries,")
     with pytest.raises(SystemExit):
         cli.main(["prune", "--cache", str(tmp_path / "c"), "--keep-days", "-1"])
+
+
+def test_entry_that_is_not_utf8_is_a_miss(repo, tmp_path):
+    cache, ex, req, first = _cached(repo, tmp_path)
+    next((cache.root / "ac").iterdir()).write_bytes(b"\xff\xfe not utf-8")
+    assert ex.execute(req, env(repo, tmp_path)).details["cache"] == "miss"
+
+
+class MakesExecutable(Executor):
+    backend = "local"
+
+    def __init__(self):
+        self.inner = executor.load("local")
+
+    def execute(self, request, env):
+        result = self.inner.execute(request, env)
+        (env.repo / selftest.OUTPUT).chmod(0o755)
+        return result
+
+
+def test_hit_keeps_the_executable_bit(repo, tmp_path):
+    cache = qqcache.ActionCache(tmp_path / "cache")
+    req = selftest.request(repo)
+    qqcache.CachingExecutor(MakesExecutable(), cache).execute(req, env(repo, tmp_path))
+    (repo / selftest.OUTPUT).unlink()
+    hit = qqcache.CachingExecutor(executor.load("local"), cache).execute(req, env(repo, tmp_path))
+    assert hit.details["cache"] == "hit" and (repo / selftest.OUTPUT).stat().st_mode & 0o111 == 0o111
+    # A plain output stays plain.
+    (repo / selftest.OUTPUT).unlink()
+    cache2 = qqcache.ActionCache(tmp_path / "cache2")
+    ex2 = qqcache.CachingExecutor(executor.load("local"), cache2)
+    ex2.execute(req, env(repo, tmp_path))
+    (repo / selftest.OUTPUT).unlink()
+    assert ex2.execute(req, env(repo, tmp_path)).details["cache"] == "hit"
+    assert (repo / selftest.OUTPUT).stat().st_mode & 0o111 == 0
+
+
+def test_entry_naming_an_undeclared_executable_is_a_miss(repo, tmp_path):
+    cache, ex, req, first = _cached(repo, tmp_path)
+    path = next((cache.root / "ac").iterdir())
+    entry = json.loads(path.read_text())
+    entry["executable"] = ["../elsewhere"]
+    path.write_text(json.dumps(entry))
+    assert ex.execute(req, env(repo, tmp_path)).details["cache"] == "miss"
+
+
+class Remote(Counting):
+    def execute(self, request, env):
+        return dataclasses.replace(super().execute(request, env), backend="github")
+
+
+def test_remote_results_are_not_stored(repo, tmp_path):
+    cache = qqcache.ActionCache(tmp_path / "cache")
+    remote = Remote(executor.load("local"), backend="github")
+    req = selftest.request(repo)
+    ex = qqcache.CachingExecutor(remote, cache)
+    ex.execute(req, env(repo, tmp_path))
+    assert not (cache.root / "ac").exists() or not list((cache.root / "ac").iterdir())
+    assert ex.execute(req, env(repo, tmp_path)).details["cache"] == "miss" and remote.runs == 2
